@@ -12,8 +12,8 @@ object EpgRepository {
     // Yashirin asosiy EPG URL — foydalanuvchi ko'ra olmaydi
     private const val BUILTIN_EPG_URL = "https://oktv.uz/epg.xml.gz"
 
-    // Haftada bir marta yangilanadi (7 kun)
-    private const val EPG_MAX_AGE_MS = 7L * 24L * 3600L * 1000L
+    // 12 soatda bir tekshiriladi (o'zgarmagan bo'lsa qayta yuklanmaydi)
+    private const val EPG_MAX_AGE_MS = 12L * 3600L * 1000L
 
     // SharedPreferences kalitlari
     private const val PREFS_NAME    = "epg_settings"
@@ -67,31 +67,41 @@ object EpgRepository {
         return listOf(BUILTIN_EPG_URL, u1, u2, u3).filter { it.isNotEmpty() }
     }
 
-    fun isCacheFresh(cacheFile: File): Boolean {
-        return cacheFile.exists() &&
-            (System.currentTimeMillis() - cacheFile.lastModified() < EPG_MAX_AGE_MS)
+    /** Kesh yangimi? Fayl vaqtiga emas, oxirgi muvaffaqiyatli tekshiruv vaqtiga qaraydi (304 ham hisoblanadi). */
+    fun isCacheFresh(context: Context, cacheFile: File): Boolean {
+        if (!cacheFile.exists()) return false
+        val last = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getLong(KEY_LAST_UPDATE, 0L)
+        return System.currentTimeMillis() - last in 0 until EPG_MAX_AGE_MS
     }
 
-    fun downloadEpg(
+    /**
+     * EPG ni shartli yuklaydi (If-Modified-Since): o'zgarmagan bo'lsa qayta yuklamaydi.
+     * Fayl avval vaqtincha nomga yoziladi, to'liq tushgandan keyingina keshni almashtiradi.
+     * @return true — yangi fayl tushdi (qayta tahlil qilish kerak); false — o'zgarmagan.
+     */
+    fun downloadEpgIfChanged(
         cacheDir: File,
         epgUrl: String = BUILTIN_EPG_URL,
         onProgress: (Float) -> Unit = {}
-    ): File {
+    ): Boolean {
         val cacheGzFile = cacheFile(cacheDir)
         val conn = URL(epgUrl).openConnection() as HttpURLConnection
         conn.connectTimeout = 15000
-        conn.readTimeout    = 30000
+        conn.readTimeout = 30000
+        if (cacheGzFile.exists()) conn.ifModifiedSince = cacheGzFile.lastModified()
 
         try {
-            if (conn.responseCode != HttpURLConnection.HTTP_OK) {
-                throw IllegalStateException("EPG HTTP ${conn.responseCode}")
-            }
+            val code = conn.responseCode
+            if (code == HttpURLConnection.HTTP_NOT_MODIFIED) return false
+            if (code != HttpURLConnection.HTTP_OK) throw IllegalStateException("EPG HTTP $code")
 
             val fileLength = conn.contentLength.toLong()
             var downloaded = 0L
+            val tmp = File(cacheDir, "epg_cache.xml.gz.tmp")
 
             BufferedInputStream(conn.inputStream, 262144).use { input ->
-                FileOutputStream(cacheGzFile).use { output ->
+                FileOutputStream(tmp).use { output ->
                     val buffer = ByteArray(32768)
                     while (true) {
                         val bytesRead = input.read(buffer)
@@ -104,7 +114,18 @@ object EpgRepository {
                     }
                 }
             }
-            return cacheGzFile
+
+            cacheGzFile.delete()
+            if (!tmp.renameTo(cacheGzFile)) {
+                tmp.copyTo(cacheGzFile, overwrite = true)
+                tmp.delete()
+            }
+            // Yangi XML tushdi — eski indeks yaroqsiz.
+            EpgDiskIndex.file(cacheDir).delete()
+            // Keyingi If-Modified-Since to'g'ri ishlashi uchun server vaqtini fayl vaqtiga qo'yamiz.
+            val serverTime = conn.lastModified
+            if (serverTime > 0L) cacheGzFile.setLastModified(serverTime)
+            return true
         } finally {
             conn.disconnect()
         }

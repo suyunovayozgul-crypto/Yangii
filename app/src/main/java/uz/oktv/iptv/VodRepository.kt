@@ -1,59 +1,58 @@
 package uz.oktv.iptv
 
-import java.net.HttpURLConnection
-import java.net.URL
+import android.content.Context
 
 data class VodPlaylistResult(
     val channels: List<M3UChannel>,
     val categories: Set<String>
 )
 
-fun fetchVodPlaylist(): VodPlaylistResult {
-    val parsedVod = mutableListOf<M3UChannel>()
-    val vCats = mutableSetOf<String>()
-    try {
-        val url = URL("https://oktv.uz/playlist.m3u")
-        val conn = url.openConnection() as HttpURLConnection
-        conn.connectTimeout = 5000
-        conn.readTimeout = 8000
+private const val VOD_ID_BASE = 100000
 
-        val reader = conn.inputStream.bufferedReader()
-        var currentTitle = ""
-        var currentLogo = ""
-        var currentGroup = "Видео"
-        var idCounter = 100000
+private fun toVodResult(r: PersonalPlaylistLoadResult): VodPlaylistResult {
+    val hidden = setOf("Все", "❤️ Избранное")
+    return VodPlaylistResult(
+        channels = r.channels.map { it.copy(id = VOD_ID_BASE + it.id) },
+        categories = r.categories.filter { it !in hidden }.toSet()
+    )
+}
 
-        reader.forEachLine { line ->
-            val trimmed = line.trim()
-            if (trimmed.startsWith("#EXTINF:")) {
-                if (trimmed.contains("group-title=\"")) {
-                    currentGroup = trimmed.substringAfter("group-title=\"").substringBefore("\"")
-                    vCats.add(currentGroup)
+/**
+ * Kino ro'yxati. Manzilni server beradi (MirovoyAuth), qattiq yozilgan URL yo'q.
+ * Kesh bo'lsa darrov qaytadi, yangilanish fonda; kesh bo'lmasa yuklab qaytaradi.
+ * Xatolikda bo'sh natija qaytaradi (ilova yiqilmaydi).
+ */
+fun fetchVodPlaylistCached(context: Context): VodPlaylistResult {
+    val app = context.applicationContext
+    return try {
+        val cached = PlaylistCache.readCached(app, PlaylistCache.KEY_VOD)
+        if (cached != null) {
+            Thread {
+                try {
+                    val s = MirovoyAuth.ensure(app)
+                    if (s != null && s.vodUrl.isNotEmpty()) {
+                        PlaylistCache.refresh(app, PlaylistCache.KEY_VOD, s.vodUrl, s.accessToken)
+                    }
+                } catch (_: Exception) {
                 }
-                if (trimmed.contains("tvg-logo=\"")) {
-                    currentLogo = trimmed.substringAfter("tvg-logo=\"").substringBefore("\"")
-                }
-                if (trimmed.contains(",")) {
-                    currentTitle = trimmed.substringAfterLast(",")
-                }
-            } else if (trimmed.isNotEmpty() && !trimmed.startsWith("#")) {
-                parsedVod.add(
-                    M3UChannel(
-                        id = idCounter++,
-                        tvgId = "",
-                        name = if (currentTitle.isEmpty()) "Фильм $idCounter" else currentTitle,
-                        group = currentGroup,
-                        logo = currentLogo,
-                        url = trimmed
-                    )
-                )
-                currentTitle = ""
-                currentLogo = ""
-            }
+            }.start()
+            return toVodResult(cached)
         }
-        reader.close()
+
+        val session = MirovoyAuth.ensure(app)
+        if (session == null || session.vodUrl.isEmpty()) {
+            VodPlaylistResult(emptyList(), emptySet())
+        } else {
+            val fresh = PlaylistCache.refresh(app, PlaylistCache.KEY_VOD, session.vodUrl, session.accessToken)
+                ?: PlaylistCache.readCached(app, PlaylistCache.KEY_VOD)
+            if (fresh == null) VodPlaylistResult(emptyList(), emptySet()) else toVodResult(fresh)
+        }
+    } catch (e: MirovoyAuthException) {
+        // Muddat tugagan / bloklangan: eski keshni ham ko'rsatmaymiz.
+        if (e.code == "expired" || e.code == "blocked") PlaylistCache.clear(app, PlaylistCache.KEY_VOD)
+        VodPlaylistResult(emptyList(), emptySet())
     } catch (e: Exception) {
         e.printStackTrace()
+        VodPlaylistResult(emptyList(), emptySet())
     }
-    return VodPlaylistResult(parsedVod, vCats)
 }

@@ -14,16 +14,10 @@ data class PersonalPlaylist(
     val isBuiltin: Boolean = false  // qattiq yozilgan = true
 )
 
-// Qattiq yozilgan — ko'rinadi, tanlanadi, o'chirilmaydi, URL ko'rinmaydi
-private val BUILTIN_PLAYLISTS = listOf(
-    PersonalPlaylist(id = 9001L, name = "Mirovoy 1", url = "https://mirovoytv.uz/playlists/c042aeff.m3u8", isBuiltin = true),
-    PersonalPlaylist(id = 9002L, name = "Mirovoy 2", url = "https://mirovoytv.uz/playlists/b62e592a.m3u",  isBuiltin = true),
-    PersonalPlaylist(id = 9003L, name = "Mirovoy 3", url = "https://mirovoytv.uz/playlists/813bc163.m3u",  isBuiltin = true),
-    PersonalPlaylist(id = 9004L, name = "Mediatek",  url = "https://mirovoytv.uz/playlists/77aa14e5.m3u8", isBuiltin = true)
-)
+// Qattiq yozilgan playlistlar yo'q: asosiy ro'yxatni ilova serverdan token bilan oladi (MirovoyAuth).
 
 // Foydalanuvchi qo'sha oladigan maksimal playlist soni
-private const val MAX_USER_PLAYLISTS = 2
+private const val MAX_USER_PLAYLISTS = 10
 
 class PersonalPlaylistStore(context: Context) {
 
@@ -33,13 +27,8 @@ class PersonalPlaylistStore(context: Context) {
     private val keyUserPlaylists = "user_playlists_v2"
     private val keyActiveId      = "active_playlist_id"
 
-    // Barcha playlistlar = qattiq + foydalanuvchi
-    fun load(): List<PersonalPlaylist> {
-        if (getActiveId() == null) {
-            setActiveId(BUILTIN_PLAYLISTS.first().id)
-        }
-        return BUILTIN_PLAYLISTS + loadUserPlaylists()
-    }
+    // Foydalanuvchi qo'shgan playlistlar
+    fun load(): List<PersonalPlaylist> = loadUserPlaylists()
 
     // Foydalanuvchi playlistlarini SharedPreferences dan o'qish
     private fun loadUserPlaylists(): List<PersonalPlaylist> {
@@ -79,7 +68,7 @@ class PersonalPlaylistStore(context: Context) {
         prefs.edit().putString(keyUserPlaylists, arr.toString()).apply()
     }
 
-    // Yangi playlist qo'shish (max 2 ta)
+    // Yangi playlist qo'shish (max 10 ta)
     fun add(name: String, url: String, epgUrl: String = "", epgEnabled: Boolean = false): PersonalPlaylist? {
         val userList = loadUserPlaylists()
         if (userList.size >= MAX_USER_PLAYLISTS) return null  // limit
@@ -138,9 +127,8 @@ class PersonalPlaylistStore(context: Context) {
     }
 
     fun getActive(): PersonalPlaylist? {
-        val list = load()
-        val activeId = getActiveId()
-        return list.firstOrNull { it.id == activeId && it.enabled }
-            ?: list.firstOrNull { it.enabled }
+        // null = Mirovoy (avtomatik token bilan serverdan olinadigan asosiy ro'yxat)
+        val activeId = getActiveId() ?: return null
+        return load().firstOrNull { it.id == activeId && it.enabled }
     }
 }

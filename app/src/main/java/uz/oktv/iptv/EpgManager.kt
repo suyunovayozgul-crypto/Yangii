@@ -17,6 +17,7 @@ fun parseEpgFileSafely(cacheGzFile: File): Map<String, MutableList<EpgProgram>> 
 
         val nowTime = System.currentTimeMillis()
         val minValidTime = nowTime - 12 * 3600 * 1000L
+        val maxValidTime = nowTime + 5 * 24 * 3600 * 1000L // 5 kundan keyingisi kerak emas — xotirani tejaydi
 
         FileInputStream(cacheGzFile).use { fis ->
             BufferedInputStream(GZIPInputStream(BufferedInputStream(fis, 262144)), 262144).use { bis ->
@@ -46,7 +47,7 @@ fun parseEpgFileSafely(cacheGzFile: File): Map<String, MutableList<EpgProgram>> 
                         }
                         XmlPullParser.END_TAG -> {
                             if (tagName.equals("programme", ignoreCase = true) && !curChannelId.isNullOrEmpty() && curTitle.isNotEmpty()) {
-                                if (curStop == 0L || curStop >= minValidTime) {
+                                if ((curStop == 0L || curStop >= minValidTime) && (curStart == 0L || curStart <= maxValidTime)) {
                                     val prog = EpgProgram(
                                         startTimeMs = curStart,
                                         stopTimeMs = curStop,
@@ -54,7 +55,7 @@ fun parseEpgFileSafely(cacheGzFile: File): Map<String, MutableList<EpgProgram>> 
                                         stopTimeStr = formatLocalTime(curStop),
                                         dateStr = formatLocalDate(curStart),
                                         title = curTitle.trim(),
-                                        desc = curDesc.trim()
+                                        desc = curDesc.trim().take(700)
                                     )
                                     resultMap.getOrPut(curChannelId) { mutableListOf() }.add(prog)
                                     resultMap.getOrPut(normalizeForEpg(curChannelId)) { mutableListOf() }.add(prog)

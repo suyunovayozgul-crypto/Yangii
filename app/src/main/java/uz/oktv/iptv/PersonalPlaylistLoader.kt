@@ -10,10 +10,8 @@ data class PersonalPlaylistLoadResult(
 
 object PersonalPlaylistLoader {
 
+    /** Keshsiz to'g'ridan-to'g'ri yuklash (PlaylistCache ishlatilmaydigan joylar uchun). */
     fun load(urlString: String): PersonalPlaylistLoadResult {
-        val parsedChannels = mutableListOf<M3UChannel>()
-        val categories = mutableSetOf<String>()
-
         val url = URL(urlString.trim())
         val conn = url.openConnection() as HttpURLConnection
 
@@ -25,56 +23,65 @@ object PersonalPlaylistLoader {
             if (conn.responseCode !in 200..299) {
                 throw IllegalStateException("HTTP ${conn.responseCode}")
             }
-
-            conn.inputStream.bufferedReader().use { reader ->
-                var currentTvgId = ""
-                var currentName = ""
-                var currentGroup = "Общие"
-                var currentLogo = ""
-                var idCounter = 1
-
-                reader.forEachLine { rawLine ->
-                    val line = rawLine.trim()
-
-                    if (line.isEmpty()) return@forEachLine
-
-                    if (line.startsWith("#EXTINF:", ignoreCase = true)) {
-                        currentTvgId = extractAttribute(line, "tvg-id")
-                        currentLogo = extractAttribute(line, "tvg-logo")
-
-                        val group =
-                            extractAttribute(line, "group-title")
-                                .ifEmpty { extractExtGrp(line) }
-
-                        currentGroup = group.ifEmpty { "Общие" }
-
-                        currentName =
-                            line.substringAfterLast(",")
-                                .trim()
-
-                        categories.add(currentGroup)
-
-                    } else if (
-                        line.isNotEmpty() &&
-                        !line.startsWith("#")
-                    ) {
-                        parsedChannels += M3UChannel(
-                            id = idCounter++,
-                            tvgId = currentTvgId,
-                            name = currentName.ifEmpty { "Канал $idCounter" },
-                            group = currentGroup,
-                            logo = currentLogo,
-                            url = line
-                        )
-
-                        currentTvgId = ""
-                        currentName = ""
-                        currentLogo = ""
-                    }
-                }
-            }
+            return conn.inputStream.bufferedReader().use { parse(it) }
         } finally {
             conn.disconnect()
+        }
+    }
+
+    /** M3U matnini o'qiydi (fayldan ham, tarmoqdan ham ishlaydi). */
+    fun parse(reader: java.io.BufferedReader): PersonalPlaylistLoadResult {
+        val parsedChannels = ArrayList<M3UChannel>()
+        val categories = mutableSetOf<String>()
+
+        var currentTvgId = ""
+        var currentName = ""
+        var currentGroup = "Общие"
+        var currentLogo = ""
+        var idCounter = 1
+
+        reader.forEachLine { rawLine ->
+            val line = rawLine.trim()
+
+            if (line.isEmpty()) return@forEachLine
+
+            if (line.startsWith("#EXTINF:", ignoreCase = true)) {
+                currentTvgId = extractAttribute(line, "tvg-id")
+                currentLogo = extractAttribute(line, "tvg-logo")
+
+                val group =
+                    extractAttribute(line, "group-title")
+                        .ifEmpty { extractExtGrp(line) }
+
+                currentGroup = group.ifEmpty { "Общие" }
+
+                currentName =
+                    line.substringAfterLast(",")
+                        .trim()
+
+                categories.add(currentGroup)
+
+            } else if (line.startsWith("#EXTGRP:", ignoreCase = true)) {
+                val g = extractExtGrp(line)
+                if (g.isNotEmpty()) {
+                    currentGroup = g
+                    categories.add(g)
+                }
+
+            } else if (!line.startsWith("#")) {
+                parsedChannels += M3UChannel(
+                    id = idCounter++,
+                    tvgId = currentTvgId,
+                    name = currentName.ifEmpty { "Канал $idCounter" },
+                    group = currentGroup,
+                    logo = currentLogo,
+                    url = line
+                )
+
+                currentTvgId = ""
+                currentName = ""
+                currentLogo = ""
+            }
         }
 
         val finalCategories =

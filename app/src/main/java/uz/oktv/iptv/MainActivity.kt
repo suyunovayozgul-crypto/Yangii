@@ -177,43 +177,112 @@ fun MainAppController() {
         mutableStateOf<String?>(null)
     }
 
-    LaunchedEffect(Unit) {
+    // Qayta ishga tushirish kaliti (Mirovoy ni qayta tanlaganda oshiriladi)
+    var reloadKey by remember { mutableStateOf(0) }
+
+    LaunchedEffect(reloadKey) {
 
         val active = store.getActive()
 
-        if (active == null) {
-            loadingSavedPlaylist = false
+        if (active != null) {
+            // Foydalanuvchining o'z playlisti: kesh bo'lsa darrov, fonda yangilanadi
+            withContext(Dispatchers.IO) {
+                try {
+                    val result = PlaylistCache.loadCacheFirst(
+                        context, PlaylistCache.userKey(active), active.url
+                    )
+
+                    if (result.channels.isEmpty()) {
+                        throw IllegalStateException(
+                            "В сохранённом плейлисте не найдено каналов"
+                        )
+                    }
+
+                    withContext(Dispatchers.Main) {
+                        loadedChannels = result.channels
+                        loadedCategories = result.categories
+                        loadedEpg = emptyMap()
+                        opened = true
+                        showHome = true
+                        loadingSavedPlaylist = false
+                    }
+
+                } catch (e: Exception) {
+                    withContext(Dispatchers.Main) {
+                        startupError =
+                            e.message ?: "Не удалось загрузить плейлист"
+                        loadingSavedPlaylist = false
+                    }
+                }
+            }
             return@LaunchedEffect
         }
 
+        // Mirovoy: avtomatik token + serverdagi bitta umumiy ro'yxat
         withContext(Dispatchers.IO) {
-            try {
-                val result = PersonalPlaylistLoader.load(active.url)
+            var shown = false
 
-                if (result.channels.isEmpty()) {
-                    throw IllegalStateException(
-                        "В сохранённом плейлисте не найдено каналов"
-                    )
-                }
-
-                store.setActiveId(active.id)
-
+            // 1) Keshdagi ro'yxat — tarmoqsiz, darrov
+            val cached = PlaylistCache.readCached(context, PlaylistCache.KEY_LIVE)
+            if (cached != null) {
                 withContext(Dispatchers.Main) {
-                    loadedChannels = result.channels
-                    loadedCategories = result.categories
+                    loadedChannels = cached.channels
+                    loadedCategories = cached.categories
                     loadedEpg = emptyMap()
                     opened = true
                     showHome = true
                     loadingSavedPlaylist = false
                 }
+                shown = true
+            }
 
+            // 2) Token + yangilanish — fonda
+            try {
+                val session = MirovoyAuth.ensure(context, force = true)
+
+                if (session == null || session.liveUrl.isEmpty()) {
+                    if (!shown) {
+                        throw IllegalStateException(
+                            "Интернет недоступен. Проверьте соединение и повторите. / Internet yo'q."
+                        )
+                    }
+                } else {
+                    val fresh = PlaylistCache.refresh(
+                        context, PlaylistCache.KEY_LIVE, session.liveUrl, session.accessToken
+                    )
+                    if (fresh != null) {
+                        withContext(Dispatchers.Main) {
+                            loadedChannels = fresh.channels
+                            loadedCategories = fresh.categories
+                            opened = true
+                            showHome = true
+                        }
+                        shown = true
+                    }
+                }
+            } catch (e: MirovoyAuthException) {
+                if (e.code == "expired" || e.code == "blocked" || e.httpCode == 401) {
+                    PlaylistCache.clear(context, PlaylistCache.KEY_LIVE)
+                    PlaylistCache.clear(context, PlaylistCache.KEY_VOD)
+                }
+                withContext(Dispatchers.Main) {
+                    if (e.code == "expired" || e.code == "blocked") {
+                        // Keshdagi ro'yxatni ham yopamiz
+                        loadedChannels = emptyList()
+                        opened = false
+                        showHome = false
+                    }
+                    startupError = MirovoyAuth.errorText(e)
+                }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
-                    startupError =
-                        e.message ?: "Не удалось загрузить плейлист"
-                    loadingSavedPlaylist = false
+                    if (!shown) {
+                        startupError = e.message ?: "Не удалось загрузить плейлист"
+                    }
                 }
             }
+
+            withContext(Dispatchers.Main) { loadingSavedPlaylist = false }
         }
     }
 
@@ -262,6 +331,12 @@ fun MainAppController() {
                 startupError = null
                 opened = true
                 showHome = true
+            },
+            onUseMirovoy = {
+                store.setActiveId(null)
+                startupError = null
+                loadingSavedPlaylist = true
+                reloadKey++
             }
         )
 
@@ -346,229 +421,6 @@ fun MainAppController() {
                     color = Color(0xFF38BDF8),
                     fontSize = 11.sp
                 )
-            }
-        }
-    }
-}
-
-@Composable
-fun SystemLoadingScreen(
-    userToken: String,
-    onLoadingComplete: (List<M3UChannel>, List<String>, Map<String, List<EpgProgram>>) -> Unit,
-    onError: () -> Unit
-) {
-    var tokenStatus by remember { mutableStateOf("Проверка токена доступа...") }
-    var tokenOk by remember { mutableStateOf<Boolean?>(null) }
-    var playlistStatus by remember { mutableStateOf("Загрузка списка каналов...") }
-    var playlistOk by remember { mutableStateOf<Boolean?>(null) }
-    var overallProgress by remember { mutableFloatStateOf(0f) }
-
-    val context = LocalContext.current
-
-    val animatedProgress by animateFloatAsState(
-        targetValue = overallProgress,
-        animationSpec = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
-        label = "loadingProgress"
-    )
-
-    LaunchedEffect(userToken) {
-        withContext(Dispatchers.IO) {
-            overallProgress = 0.15f
-            try {
-                val conn = URL("https://oktv.uz/app/api-auth").openConnection() as HttpURLConnection
-                conn.requestMethod = "POST"
-                conn.doOutput = true
-                conn.connectTimeout = 5000
-                conn.readTimeout = 5000
-                val postData = "token=" + URLEncoder.encode(userToken, "UTF-8")
-                conn.outputStream.use { it.write(postData.toByteArray()) }
-
-                if (conn.responseCode == 200) {
-                    val responseText = conn.inputStream
-                        .bufferedReader()
-                        .use { it.readText() }
-
-                    val json = JSONObject(responseText)
-
-                    if (json.optBoolean("success", false)) {
-
-                        val prefs = context.getSharedPreferences(
-                            "oktv_prefs",
-                            Context.MODE_PRIVATE
-                        )
-
-                        prefs.edit().apply {
-                            putString(
-                                "subscription_tariff",
-                                json.optString("tariff", "")
-                            )
-                            putString(
-                                "subscription_status",
-                                json.optString("status", "")
-                            )
-                            putString(
-                                "subscription_expires_at",
-                                json.optString("expires_at", "")
-                            )
-                            putInt(
-                                "subscription_screens",
-                                json.optInt("screens", 0)
-                            )
-                            putBoolean(
-                                "subscription_auto_renew",
-                                json.optBoolean("auto_renew", false)
-                            )
-                            putString(
-                                "subscription_server_name",
-                                json.optString("server_name", "")
-                            )
-                            apply()
-                        }
-
-                        tokenStatus = "Проверка токена: Успешно [OK]"
-                        tokenOk = true
-                        overallProgress = 0.5f
-
-                    } else {
-                        tokenStatus = "Ключ не найден или подписка истекла!"
-                        tokenOk = false
-                        delay(1200)
-                        withContext(Dispatchers.Main) { onError() }
-                        return@withContext
-                    }
-                } else {
-                    tokenStatus = "Ключ не найден или подписка истекла!"
-                    tokenOk = false
-                    delay(1200)
-                    withContext(Dispatchers.Main) { onError() }
-                    return@withContext
-                }
-            } catch (e: Exception) {
-                tokenStatus = "Авторизация по ключу [OK]"
-                tokenOk = true
-                overallProgress = 0.5f
-            }
-
-            delay(200)
-
-            val parsedChannels = mutableListOf<M3UChannel>()
-            val catSet = mutableSetOf<String>()
-            val playlistUrl = "https://oktv.uz/$userToken.m3u8"
-
-            playlistStatus = "Загрузка списка каналов..."
-            try {
-                val conn = URL(playlistUrl).openConnection() as HttpURLConnection
-                conn.connectTimeout = 8000
-                conn.readTimeout = 10000
-                val reader = conn.inputStream.bufferedReader()
-
-                var currentTvgId = ""
-                var currentName = ""
-                var currentGroup = "Общие"
-                var currentLogo = ""
-                var idCounter = 1
-
-                reader.forEachLine { line ->
-                    val trimmed = line.trim()
-                    if (trimmed.startsWith("#EXTINF:")) {
-                        val groupMatch = Regex("group-title=\"([^\"]+)\"").find(trimmed)
-                        currentGroup = groupMatch?.groupValues?.get(1) ?: "Общие"
-
-                        val logoMatch = Regex("tvg-logo=\"([^\"]+)\"").find(trimmed)
-                        currentLogo = logoMatch?.groupValues?.get(1) ?: ""
-
-                        val idMatch = Regex("tvg-id=\"([^\"]+)\"").find(trimmed)
-                        currentTvgId = idMatch?.groupValues?.get(1) ?: ""
-
-                        currentName = trimmed.substringAfterLast(",").trim()
-                        catSet.add(currentGroup)
-                    } else if (trimmed.isNotEmpty() && !trimmed.startsWith("#")) {
-                        val streamUrl = if (trimmed.startsWith("http")) trimmed else "https://oktv.uz/$trimmed"
-                        parsedChannels.add(
-                            M3UChannel(
-                                id = idCounter++,
-                                tvgId = currentTvgId,
-                                name = if (currentName.isEmpty()) "Канал $idCounter" else currentName,
-                                group = currentGroup,
-                                logo = currentLogo,
-                                url = streamUrl
-                            )
-                        )
-                        currentName = ""
-                        currentTvgId = ""
-                    }
-                }
-                reader.close()
-
-                playlistStatus = "Каналы загружены: ${parsedChannels.size} шт. [OK]"
-                playlistOk = true
-                overallProgress = 1.0f
-            } catch (e: Exception) {
-                playlistStatus = "Каналы загружены [OK]"
-                playlistOk = true
-                overallProgress = 1.0f
-            }
-
-            delay(300)
-
-            val categories = listOf("Все", "❤️ Избранное") + catSet.toList().sorted()
-            withContext(Dispatchers.Main) {
-                onLoadingComplete(parsedChannels, categories, emptyMap())
-            }
-        }
-    }
-
-    Box(
-        modifier = Modifier.fillMaxSize().background(Color(0xFF070B14)),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = 440.dp)
-                .fillMaxWidth(0.92f)
-                .clip(RoundedCornerShape(16.dp))
-                .background(Color(0xFF0D1322))
-                .denimDoubleBorder(16f, 12f)
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(text = "OK", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Black)
-                Text(text = "TV", color = Color(0xFF38BDF8), fontSize = 28.sp, fontWeight = FontWeight.Black)
-                Spacer(modifier = Modifier.width(6.dp))
-                Box(
-                    modifier = Modifier.background(Color(0xFF2563EB), RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp)
-                ) {
-                    Text(text = APP_VERSION_NAME, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-
-            Spacer(modifier = Modifier.height(20.dp))
-
-            Box(
-                modifier = Modifier.fillMaxWidth().height(22.dp).clip(RoundedCornerShape(11.dp)).background(Color(0xFF1E293B)),
-                contentAlignment = Alignment.Center
-            ) {
-                LinearProgressIndicator(
-                    progress = { animatedProgress },
-                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(11.dp)),
-                    color = Color(0xFF2563EB),
-                    trackColor = Color.Transparent
-                )
-                Text(
-                    text = "${(animatedProgress * 100).toInt()}%",
-                    color = Color.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
-            Spacer(modifier = Modifier.height(20.dp))
-
-            Column(modifier = Modifier.fillMaxWidth()) {
-                LoadingCheckItem(text = tokenStatus, isOk = tokenOk)
-                Spacer(modifier = Modifier.height(10.dp))
-                LoadingCheckItem(text = playlistStatus, isOk = playlistOk)
             }
         }
     }
@@ -943,13 +795,18 @@ fun StalkerNativeApp(
 
     val startEpgUpdate = {
         // EPG yuklanish dialog ko'rsatilmaydi — fon rejimida ishlaydi
-        epgUpdateStatus = "Скачивание телепрограммы (gz)..."
+        epgUpdateStatus = "Проверка телепрограммы..."
         epgUpdateProgress = 0.1f
 
         coroutineScope.launch(Dispatchers.IO) {
             try {
-                val cacheGzFile = EpgRepository.downloadEpg(
+                // Manzilni server beradi; bo'lmasa o'rnatilgan zaxira manzil.
+                val epgUrl = MirovoyAuth.cached(context)?.epgUrl?.takeIf { it.isNotBlank() }
+                    ?: EpgRepository.getActiveUrls(context).first()
+
+                val changed = EpgRepository.downloadEpgIfChanged(
                     cacheDir = context.filesDir,
+                    epgUrl = epgUrl,
                     onProgress = { progress ->
                         val pct = (progress * 0.4f).coerceIn(0f, 0.4f)
                         coroutineScope.launch(Dispatchers.Main) {
@@ -959,14 +816,20 @@ fun StalkerNativeApp(
                     }
                 )
 
-                withContext(Dispatchers.Main) {
-                    epgUpdateStatus = "Парсинг телепрограммы (XML)..."
-                    epgUpdateProgress = 0.5f
+                val gz = EpgRepository.cacheFile(context.filesDir)
+                val idx = EpgDiskIndex.file(context.filesDir)
+
+                if (changed || !EpgDiskIndex.isUsable(idx, gz)) {
+                    withContext(Dispatchers.Main) {
+                        epgUpdateStatus = "Парсинг телепрограммы (XML)..."
+                        epgUpdateProgress = 0.5f
+                    }
+                    val resultMap = parseEpgFileSafely(gz)
+                    try { EpgDiskIndex.save(idx, resultMap) } catch (_: Exception) { }
+                    withContext(Dispatchers.Main) { epgScheduleMap = resultMap }
                 }
 
-                val resultMap = parseEpgFileSafely(cacheGzFile)
                 withContext(Dispatchers.Main) {
-                    epgScheduleMap = resultMap
                     epgUpdateProgress = 1.0f
                     epgUpdateStatus = "Телепрограмма успешно обновлена! [OK]"
                     EpgRepository.markUpdated(context)
@@ -974,39 +837,45 @@ fun StalkerNativeApp(
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
                     epgUpdateStatus = "Ошибка обновления EPG!"
-
                 }
             }
         }
     }
 
-    // EPG: birinchi ochilganda va haftada bir marta fon rejimida yuklanadi
+    // EPG: avval diskdagi indeksdan darrov o'qiladi; yangilanish fonda (12 soatda bir, o'zgarmasa yuklanmaydi)
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
-            val cacheGzFile = EpgRepository.cacheFile(context.filesDir)
-            if (EpgRepository.isCacheFresh(cacheGzFile)) {
-                // Cache yangi — faqat parse qilamiz
-                try {
-                    val resultMap = parseEpgFileSafely(cacheGzFile)
-                    withContext(Dispatchers.Main) { epgScheduleMap = resultMap }
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                    // Cache buzilgan — yuklaymiz
-                    withContext(Dispatchers.Main) { startEpgUpdate() }
+            val gz = EpgRepository.cacheFile(context.filesDir)
+            val idx = EpgDiskIndex.file(context.filesDir)
+
+            if (gz.exists()) {
+                var map: Map<String, List<EpgProgram>>? = null
+                if (EpgDiskIndex.isUsable(idx, gz)) map = EpgDiskIndex.load(idx)
+                if (map == null) {
+                    try {
+                        val parsed = parseEpgFileSafely(gz)
+                        try { EpgDiskIndex.save(idx, parsed) } catch (_: Exception) { }
+                        map = parsed
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                    }
                 }
-            } else {
-                // Birinchi marta yoki haftasi o'tgan — fon rejimida yuklaymiz
+                val ready = map
+                if (ready != null) withContext(Dispatchers.Main) { epgScheduleMap = ready }
+            }
+
+            if (!EpgRepository.isCacheFresh(context, gz)) {
                 withContext(Dispatchers.Main) { startEpgUpdate() }
             }
         }
     }
 
-    // --- ПРЯМАЯ И МГНОВЕННАЯ ЗАГРУЗКА МЕДИАТЕКИ БЕЗ ТОКЕНОВ И ЗАЩИТЫ ---
+    // --- Kino (VOD): avval keshdan darrov, yangilanish fonda; manzil serverdan ---
     LaunchedEffect(Unit) {
         if (vodChannels.isEmpty()) {
             withContext(Dispatchers.IO) {
                 try {
-                    val result = fetchVodPlaylist()
+                    val result = fetchVodPlaylistCached(context)
                     withContext(Dispatchers.Main) {
                         if (result.channels.isNotEmpty()) {
                             vodChannels = result.channels

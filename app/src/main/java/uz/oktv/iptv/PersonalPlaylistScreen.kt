@@ -14,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -26,8 +27,10 @@ fun PersonalPlaylistScreen(
     store: PersonalPlaylistStore,
     playlists: List<PersonalPlaylist>,
     onPlaylistsChanged: (List<PersonalPlaylist>) -> Unit,
-    onPlaylistLoaded: (PersonalPlaylist, PersonalPlaylistLoadResult) -> Unit
+    onPlaylistLoaded: (PersonalPlaylist, PersonalPlaylistLoadResult) -> Unit,
+    onUseMirovoy: () -> Unit = {}
 ) {
+    val ctx = LocalContext.current
     var loading      by remember { mutableStateOf(false) }
     var loadingId    by remember { mutableStateOf<Long?>(null) }
     var error        by remember { mutableStateOf("") }
@@ -47,7 +50,7 @@ fun PersonalPlaylistScreen(
 
         scope.launch(Dispatchers.IO) {
             try {
-                val result = PersonalPlaylistLoader.load(playlist.url)
+                val result = PlaylistCache.loadCacheFirst(ctx, PlaylistCache.userKey(playlist), playlist.url)
                 if (result.channels.isEmpty()) throw IllegalStateException("Kanallar topilmadi")
 
                 launch(Dispatchers.Main) {
@@ -102,7 +105,41 @@ fun PersonalPlaylistScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
 
-                // ── Barcha playlistlar ──────────────────────────────────
+                // ── Mirovoy (avtomatik token) ───────────────────────────
+                item(key = "mirovoy_auto") {
+                    val code = MirovoyAuth.deviceCode(ctx)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF0D1322), RoundedCornerShape(10.dp))
+                            .border(
+                                1.dp,
+                                if (store.getActiveId() == null) Color(0xFF2563EB)
+                                else Color(0xFF1E293B),
+                                RoundedCornerShape(10.dp)
+                            )
+                            .clickable(enabled = !loading) { onUseMirovoy() }
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text       = "Mirovoy TV",
+                                color      = Color.White,
+                                fontSize   = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text     = if (code.isNotEmpty()) "Avtomatik ro'yxat · Kod: $code"
+                                           else "Avtomatik ro'yxat",
+                                color    = Color(0xFF94A3B8),
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+
+                // ── Foydalanuvchi playlistlari ──────────────────────────
                 items(playlists, key = { it.id }) { playlist ->
                     val isLoadingThis = loading && loadingId == playlist.id
 
@@ -266,7 +303,7 @@ fun PersonalPlaylistScreen(
                                                     newUrl  = ""
                                                     addError = ""
                                                 } else {
-                                                    addError = "Maksimal 2 ta qo'shish mumkin"
+                                                    addError = "Maksimal 10 ta qo'shish mumkin"
                                                 }
                                             }
                                         }
