@@ -19,7 +19,7 @@ import secrets
 import sqlite3
 import time
 
-from flask import Blueprint, Response, jsonify, request
+from flask import Blueprint, Response, jsonify, request, send_file
 
 bp = Blueprint("mirovoy_api", __name__)
 
@@ -43,15 +43,71 @@ def _db_path() -> str:
     return _env("MIROVOY_DB", "mirovoy_api.db")
 
 
-def _trial_days() -> int:
-    return int(_env("MIROVOY_TRIAL_DAYS", "3"))
-
-
 def _csv_set(name):
     raw = _env(name)
     if raw is None or not raw.strip():
         return None  # None = filtr yo'q (hammasi ochiq)
     return {g.strip().lower() for g in raw.split(",") if g.strip()}
+
+
+def _db_get(key):
+    try:
+        with _conn() as c:
+            r = c.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return r["value"] if r else None
+    except sqlite3.Error:
+        return None
+
+
+def set_setting(key, value):
+    with _conn() as c:
+        c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?,?)", (key, str(value)))
+
+
+def del_setting(key):
+    with _conn() as c:
+        c.execute("DELETE FROM settings WHERE key=?", (key,))
+
+
+def setting(key, env=None, default=None):
+    """Panelda saqlangan qiymat > muhit o'zgaruvchisi > standart."""
+    v = _db_get(key)
+    if v is not None:
+        return v
+    if env:
+        e = _env(env)
+        if e not in (None, ""):
+            return e
+    return default
+
+
+def _groups(key, env):
+    """None = hammasi ochiq; aks holda ochiq guruhlar to'plami (kichik harf)."""
+    raw = _db_get(key)
+    if raw is not None:
+        try:
+            v = json.loads(raw)
+        except ValueError:
+            v = None
+        return None if v is None else {str(g).strip().lower() for g in v}
+    return _csv_set(env)
+
+
+def _trial_days() -> int:
+    return int(setting("trial_days", "MIROVOY_TRIAL_DAYS", "3"))
+
+
+def data_dir() -> str:
+    return os.path.dirname(os.path.abspath(_db_path()))
+
+
+def master_path(kind: str) -> str:
+    env = _env("MIROVOY_LIVE_MASTER" if kind == "live" else "MIROVOY_VOD_MASTER")
+    return env or os.path.join(data_dir(), f"{kind}_master.m3u8")
+
+
+def epg_path() -> str:
+    return os.path.join(data_dir(), "epg.xml.gz")
 
 
 # --------------------------------------------------------------------- db
@@ -79,6 +135,8 @@ def init_db():
                 platform TEXT DEFAULT '',
                 app_version TEXT DEFAULT ''
             );
+            CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS login_fail (ip TEXT NOT NULL, ts INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS reg_log (ip TEXT NOT NULL, ts INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS idx_reg_log ON reg_log(ip, ts);
             """
@@ -186,6 +244,26 @@ def _load_master(path):
     return header, blocks
 
 
+def list_groups(path):
+    """[(guruh nomi, soni)] — panelda ko'rsatish uchun (asl yozuvda)."""
+    if not path or not os.path.exists(path):
+        return [], 0
+    _, blocks = _load_master(path)
+    counts, order = {}, {}
+    for key, lines in blocks:
+        if not key:
+            continue
+        name = _attr(lines[0], "group-title") if lines and lines[0].upper().startswith("#EXTINF") else ""
+        if not name:
+            for ln in lines:
+                if ln.upper().startswith("#EXTGRP:"):
+                    name = ln.split(":", 1)[1].strip()
+        name = name or key
+        order.setdefault(key, name)
+        counts[key] = counts.get(key, 0) + 1
+    return sorted(((order[k], counts[k]) for k in counts), key=lambda x: x[0].lower()), len(blocks)
+
+
 def build_playlist(path, allowed_groups, access_token) -> str:
     header, blocks = _load_master(path)
     out = [header[0] if header else "#EXTM3U"]
@@ -213,6 +291,10 @@ def _public_base() -> str:
 def _session_payload(row, access, exp, now):
     tariff = tariff_of(row, now)
     base = _public_base()
+    if os.path.exists(epg_path()):
+        epg = f"{base}/api/v1/epg.xml.gz?t={access}"
+    else:
+        epg = setting("epg_url", "MIROVOY_EPG_URL", "")
     return {
         "access_token": access,
         "access_expires_at": exp,
@@ -223,7 +305,7 @@ def _session_payload(row, access, exp, now):
         "urls": {
             "live": f"{base}/api/v1/live.m3u8",
             "vod": f"{base}/api/v1/vod.m3u8",
-            "epg": _env("MIROVOY_EPG_URL", ""),
+            "epg": epg,
         },
     }
 
@@ -261,7 +343,7 @@ def register():
             )
         else:
             ip = _client_ip()
-            limit = int(_env("MIROVOY_REG_PER_IP_DAY", "10"))
+            limit = int(setting("reg_per_ip_day", "MIROVOY_REG_PER_IP_DAY", "10"))
             c.execute("DELETE FROM reg_log WHERE ts < ?", (now - 86400,))
             n = c.execute("SELECT COUNT(*) FROM reg_log WHERE ip=?", (ip,)).fetchone()[0]
             if n >= limit:
@@ -298,20 +380,30 @@ def refresh():
     return jsonify(_session_payload(row, access, exp, now))
 
 
-def _serve(kind):
+def _authorized():
+    """-> (row, token, xato_javobi)"""
     row, tok = _device_from_bearer()
     if row is None:
-        return jsonify(error="unauthorized"), 401
+        return None, None, (jsonify(error="unauthorized"), 401)
     tariff = tariff_of(row)
     if tariff in ("expired", "blocked"):
-        return jsonify(error=tariff, device_code=row["code"]), 403
+        return None, None, (jsonify(error=tariff, device_code=row["code"]), 403)
+    return row, tok, None
+
+
+def _serve(kind):
+    row, tok, err = _authorized()
+    if err:
+        return err
+    tariff = tariff_of(row)
+    path = master_path(kind)
+    if not os.path.exists(path):
+        return jsonify(error="not_configured"), 503
 
     if kind == "live":
-        path, free = _env("MIROVOY_LIVE_MASTER"), _csv_set("MIROVOY_FREE_GROUPS")
+        free = _groups("free_live_groups", "MIROVOY_FREE_GROUPS")
     else:
-        path, free = _env("MIROVOY_VOD_MASTER"), _csv_set("MIROVOY_FREE_VOD_GROUPS")
-    if not path or not os.path.exists(path):
-        return jsonify(error="not_configured"), 503
+        free = _groups("free_vod_groups", "MIROVOY_FREE_VOD_GROUPS")
 
     allowed = None if tariff == "paid" else free
     body = build_playlist(path, allowed, tok)
@@ -322,6 +414,17 @@ def _serve(kind):
         body, mimetype="application/x-mpegurl",
         headers={"ETag": etag, "Cache-Control": "private, max-age=0, must-revalidate"},
     )
+
+
+@bp.get("/api/v1/epg.xml.gz")
+def epg_file():
+    row, tok, err = _authorized()
+    if err:
+        return err
+    path = epg_path()
+    if not os.path.exists(path):
+        return jsonify(error="not_configured"), 404
+    return send_file(path, mimetype="application/gzip", conditional=True, max_age=0)
 
 
 @bp.get("/api/v1/live.m3u8")
@@ -388,3 +491,5 @@ def admin_stats():
 def init_app(app):
     init_db()
     app.register_blueprint(bp)
+    import mirovoy_panel  # veb admin panel (/panel/)
+    app.register_blueprint(mirovoy_panel.bp)

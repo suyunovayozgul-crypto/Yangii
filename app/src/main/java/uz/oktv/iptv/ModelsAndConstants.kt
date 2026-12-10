@@ -9,7 +9,7 @@ import androidx.compose.ui.unit.dp
 import java.text.SimpleDateFormat
 import java.util.*
 
-const val APP_VERSION_NAME = "v1.27 PRO"
+const val APP_VERSION_NAME = "v1.36 PRO"
 
 data class M3UChannel(
     val id: Int,
