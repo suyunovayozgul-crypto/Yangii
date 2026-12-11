@@ -19,6 +19,12 @@ object PlaylistCache {
 
     private val locks = ConcurrentHashMap<String, Any>()
 
+    private fun counts(context: Context) =
+        context.applicationContext.getSharedPreferences("playlist_counts", Context.MODE_PRIVATE)
+
+    /** Keshdagi yozuvlar soni (bosh sahifada ko'rsatish uchun; tahlil qilmasdan). */
+    fun cachedCount(context: Context, key: String): Int = counts(context).getInt(key, 0)
+
     private fun dir(context: Context): File =
         File(context.applicationContext.filesDir, "playlist_cache").apply { mkdirs() }
 
@@ -34,6 +40,7 @@ object PlaylistCache {
         return try {
             f.bufferedReader().use { PersonalPlaylistLoader.parse(it) }
                 .takeIf { it.channels.isNotEmpty() }
+                ?.also { counts(context).edit().putInt(key, it.channels.size).apply() }
         } catch (_: Exception) {
             null
         }
@@ -43,6 +50,7 @@ object PlaylistCache {
         synchronized(locks.getOrPut(key) { Any() }) {
             dataFile(context, key).delete()
             etagFile(context, key).delete()
+            counts(context).edit().remove(key).apply()
         }
     }
 
@@ -90,6 +98,7 @@ object PlaylistCache {
                     tmp.copyTo(data, overwrite = true)
                     tmp.delete()
                 }
+                counts(context).edit().putInt(key, result.channels.size).apply()
                 val newEtag = conn.getHeaderField("ETag")
                 if (newEtag.isNullOrEmpty()) etagF.delete() else etagF.writeText(newEtag)
                 result

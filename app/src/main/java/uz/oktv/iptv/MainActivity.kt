@@ -177,6 +177,9 @@ fun MainAppController() {
         mutableStateOf<String?>(null)
     }
 
+    // Kino soni (bosh sahifada ko'rsatiladi); keshdan o'qiladi, fonda yangilanadi
+    var vodCount by remember { mutableStateOf(PlaylistCache.cachedCount(context, PlaylistCache.KEY_VOD)) }
+
     // Qayta ishga tushirish kaliti (Mirovoy ni qayta tanlaganda oshiriladi)
     var reloadKey by remember { mutableStateOf(0) }
 
@@ -283,6 +286,13 @@ fun MainAppController() {
             }
 
             withContext(Dispatchers.Main) { loadingSavedPlaylist = false }
+
+            // Kino ro'yxatini oldindan yuklab, keshlab qo'yamiz (bosh sahifada soni ko'rinadi)
+            try {
+                fetchVodPlaylistCached(context)
+                val n = PlaylistCache.cachedCount(context, PlaylistCache.KEY_VOD)
+                withContext(Dispatchers.Main) { vodCount = n }
+            } catch (_: Exception) { }
         }
     }
 
@@ -344,6 +354,7 @@ fun MainAppController() {
 
         HomeScreen(
             channels = loadedChannels,
+            vodCount = vodCount,
             epgMap = loadedEpg,
             onLiveTv = { homeDestination = HomeDestination.TV; showHome = false },
             onMovies = { homeDestination = HomeDestination.VOD; showHome = false },
@@ -366,6 +377,7 @@ fun MainAppController() {
             initialCategories = loadedCategories,
             initialEpgMap = loadedEpg,
             initialDestination = homeDestination,
+            onBackToHome = { showHome = true },
             onLogout = {
 
                 opened = false
@@ -434,6 +446,7 @@ fun StalkerNativeApp(
     initialCategories: List<String>,
     initialEpgMap: Map<String, List<EpgProgram>>,
     initialDestination: HomeDestination = HomeDestination.TV,
+    onBackToHome: () -> Unit = {},
     onLogout: () -> Unit
 ) {
     val context = LocalContext.current
@@ -541,12 +554,16 @@ fun StalkerNativeApp(
                 focusedChannelIndex = 0
             }
             HomeDestination.VOD -> {
-                // Медиатека (VOD) hozircha ishlamayapti — Цифровое ТВ'ga yo'naltiramiz
-                contentMode = AppContentMode.TV
-                sideMenuIndex = 0
+                // Mirovoy Kinolar — alohida kino bo'limi
+                contentMode = AppContentMode.VOD
+                sideMenuIndex = 1
                 selectedCategoryIndex = 0
                 selectedChannelIndex = 0
                 focusedChannelIndex = 0
+                vodSearchQuery = ""
+                selectedVodGenre = "Все"
+                selectedVodYear = "Все"
+                vodFocusZone = VodFocusZone.GRID
             }
             HomeDestination.SERIES -> {
                 // Медиатека (VOD) hozircha ishlamayapti — Цифровое ТВ'ga yo'naltiramiz
@@ -733,10 +750,7 @@ fun StalkerNativeApp(
                 if (vodFocusZone != VodFocusZone.GRID) {
                     vodFocusZone = VodFocusZone.GRID
                 } else {
-                    contentMode = AppContentMode.TV
-                    selectedCategoryIndex = 0
-                    selectedChannelIndex = 0
-                    focusedChannelIndex = 0
+                    onBackToHome()
                 }
             }
             showExitConfirmDialog -> {
@@ -744,7 +758,7 @@ fun StalkerNativeApp(
                 (context as? ComponentActivity)?.finish()
             }
             else -> {
-                showExitConfirmDialog = true
+                onBackToHome()
             }
         }
     }
@@ -1677,7 +1691,15 @@ fun StalkerNativeApp(
                                         showSideMenu = false
                                     }
                                     1 -> {
-                                        // Медиатека (VOD) vaqtincha o'chirilgan — ishlamayotgani uchun
+                                        contentMode = AppContentMode.VOD
+                                        selectedCategoryIndex = 0
+                                        selectedChannelIndex = 0
+                                        focusedChannelIndex = 0
+                                        vodSearchQuery = ""
+                                        selectedVodGenre = "Все"
+                                        selectedVodYear = "Все"
+                                        vodFocusZone = VodFocusZone.GRID
+                                        showSideMenu = false
                                     }
                                     2 -> {
                                         showSideMenu = false
@@ -2527,12 +2549,26 @@ fun StalkerNativeApp(
                             modifier = Modifier.fillMaxWidth().weight(1f)
                         ) {
                             item {
-                                SideNavButton(icon = "📺", text = Strings.get("digital_tv", currentLang), active = contentMode == AppContentMode.TV && sideMenuIndex == 0) {
+                                SideNavButton(icon = "📺", text = "Mirovoy Online TV", active = contentMode == AppContentMode.TV && sideMenuIndex == 0) {
                                     contentMode = AppContentMode.TV
                                     sideMenuIndex = 0
                                     selectedCategoryIndex = 0
                                     selectedChannelIndex = 0
                                     focusedChannelIndex = 0
+                                    showSideMenu = false
+                                }
+                            }
+                            item {
+                                SideNavButton(icon = "🎬", text = "Mirovoy Kinolar" + (if (vodChannels.isNotEmpty()) " (${vodChannels.size})" else ""), active = contentMode == AppContentMode.VOD) {
+                                    contentMode = AppContentMode.VOD
+                                    sideMenuIndex = 1
+                                    selectedCategoryIndex = 0
+                                    selectedChannelIndex = 0
+                                    focusedChannelIndex = 0
+                                    vodSearchQuery = ""
+                                    selectedVodGenre = "Все"
+                                    selectedVodYear = "Все"
+                                    vodFocusZone = VodFocusZone.GRID
                                     showSideMenu = false
                                 }
                             }
@@ -2940,8 +2976,19 @@ fun StalkerNativeApp(
                         Spacer(modifier = Modifier.height(6.dp))
 
                         // УЛУЧШЕННЫЙ СТИЛЬ МЕДИАТЕКИ С ЕДИНЫМ ТИПОМ ЦВЕТА И СТАБИЛЬНЫМ ФОКУСОМ
+                        if (filteredChannels.isEmpty()) {
+                            Text(
+                                text = if (vodChannels.isEmpty())
+                                    "Mirovoy Kinolar: ro'yxat hozircha bo'sh. Tez orada kinolar qo'shiladi."
+                                else
+                                    "Hech narsa topilmadi",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 14.sp,
+                                modifier = Modifier.padding(16.dp)
+                            )
+                        }
                         LazyVerticalGrid(
-                            columns = GridCells.Fixed(5),
+                            columns = GridCells.Fixed(if (LocalConfiguration.current.screenWidthDp < 600) 3 else 5),
                             state = vodGridState,
                             modifier = Modifier
                                 .fillMaxSize()

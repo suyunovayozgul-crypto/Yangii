@@ -1035,6 +1035,8 @@ else
     echo "Panel paroli qo'shildi"
   fi
 fi
+# port o'zgargan bo'lsa .env ham yangilansin (yordamchi buyruqlar shundan o'qiydi)
+sed -i "s/^MIROVOY_PORT=.*/MIROVOY_PORT=$PORT/" "$DIR/.env"
 for f in live_master vod_master; do
   if [ ! -f "$DIR/data/$f.m3u8" ]; then
     printf '#EXTM3U\n' > "$DIR/data/$f.m3u8"

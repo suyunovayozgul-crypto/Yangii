@@ -46,6 +46,7 @@ private val LiveRed      = Color(0xFFE53935)
 @Composable
 fun HomeScreen(
     channels: List<M3UChannel> = emptyList(),
+    vodCount: Int = 0,
     epgMap: Map<String, List<EpgProgram>> = emptyMap(),
     lang: AppLang = AppLang.RU,
     onLiveTv: () -> Unit,
@@ -57,6 +58,7 @@ fun HomeScreen(
     onRefresh: () -> Unit,
     onExit: () -> Unit
 ) {
+    val context = LocalContext.current
     val nowMs = System.currentTimeMillis()
     fun s(key: String) = Strings.get(key, lang)
 
@@ -184,56 +186,48 @@ fun HomeScreen(
 
             Spacer(Modifier.height(24.dp))
 
-            // ── ASOSIY GRID — 3-rasmga o'xshash ──────────────────────
+            // ── ASOSIY 2 BO'LIM: Online TV + Kinolar ─────────────────
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Jonli Efir — katta karta, qizil border
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(230.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(CardDark)
-                        .border(2.dp, AccentPink, RoundedCornerShape(16.dp))
-                        .clickable { onLiveTv() }
-                        .padding(16.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(52.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(AccentPink),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Filled.LiveTv, null, tint = TextWhite, modifier = Modifier.size(28.dp))
-                        }
-                        Column {
-                            Text(s("home_live"), color = TextWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                            Text("${channels.size} ${s("home_channels")}", color = TextGray, fontSize = 12.sp)
-                        }
-                    }
-                }
+                BigCard(
+                    icon = Icons.Filled.LiveTv,
+                    title = "Mirovoy Online TV",
+                    subtitle = "${channels.size} ${s("home_channels")}",
+                    accent = AccentPink,
+                    modifier = Modifier.weight(1f).height(180.dp),
+                    onClick = onLiveTv
+                )
+                BigCard(
+                    icon = Icons.Filled.Movie,
+                    title = "Mirovoy Kinolar",
+                    subtitle = if (vodCount > 0) {
+                        "$vodCount " + (if (lang == AppLang.RU) "фильмов" else "ta film")
+                    } else {
+                        if (lang == AppLang.RU) "Скоро" else "Tez orada"
+                    },
+                    accent = AccentBlue,
+                    modifier = Modifier.weight(1f).height(180.dp),
+                    onClick = onMovies
+                )
+            }
 
-                // O'ng 2x2 grid
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        SmallCard(Icons.Filled.Movie,        null, Modifier.weight(1f).height(109.dp), onMovies)
-                        SmallCard(Icons.Filled.Tv,           null, Modifier.weight(1f).height(109.dp), onSeries)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        SmallCard(Icons.Filled.SportsSoccer, null, Modifier.weight(1f).height(109.dp), onSport)
-                        SmallCard(Icons.Filled.SwapHoriz,    null, Modifier.weight(1f).height(109.dp), onPlaylist)
-                    }
-                }
+            Spacer(Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                SmallCard(Icons.Filled.SportsSoccer, "Sport", Modifier.weight(1f).height(84.dp), onSport)
+                SmallCard(Icons.Filled.SwapHoriz, if (lang == AppLang.RU) "Плейлисты" else "Ro'yxatlar", Modifier.weight(1f).height(84.dp), onPlaylist)
+            }
+
+            // ── TARIF / KOD / OBUNA ───────────────────────────────────
+            val accessSession = remember(channels.size, vodCount) { MirovoyAuth.cached(context) }
+            if (accessSession != null) {
+                Spacer(Modifier.height(12.dp))
+                AccessCard(accessSession, lang)
             }
 
             Spacer(Modifier.height(20.dp))
@@ -301,14 +295,130 @@ fun HomeScreen(
 
 @Composable
 private fun SmallCard(icon: ImageVector, label: String?, modifier: Modifier, onClick: () -> Unit) {
-    Box(
+    Column(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
             .background(CardDark)
             .clickable { onClick() },
-        contentAlignment = Alignment.Center
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
-        Icon(imageVector = icon, contentDescription = label, tint = TextGray, modifier = Modifier.size(32.dp))
+        Icon(imageVector = icon, contentDescription = label, tint = TextGray, modifier = Modifier.size(28.dp))
+        if (label != null) {
+            Spacer(Modifier.height(6.dp))
+            Text(label, color = TextGray, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun BigCard(
+    icon: ImageVector, title: String, subtitle: String, accent: Color,
+    modifier: Modifier, onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(
+                androidx.compose.ui.graphics.Brush.linearGradient(
+                    listOf(accent.copy(alpha = 0.30f), CardDark, CardDark)
+                )
+            )
+            .border(1.5.dp, accent.copy(alpha = 0.9f), RoundedCornerShape(18.dp))
+            .clickable { onClick() }
+            .padding(16.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Box(
+                modifier = Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(accent),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, null, tint = TextWhite, modifier = Modifier.size(26.dp))
+            }
+            Column {
+                Text(title, color = TextWhite, fontSize = 17.sp, fontWeight = FontWeight.Black)
+                Spacer(Modifier.height(2.dp))
+                Text(subtitle, color = TextGray, fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+/** Tarif holati, qurilma kodi va obuna olish (bot) — token olish shu yerdan. */
+@Composable
+private fun AccessCard(session: MirovoySession, lang: AppLang) {
+    val context = LocalContext.current
+    val ru = lang == AppLang.RU
+    val now = System.currentTimeMillis()
+    val days = if (session.tariffExpiresAtMs > now) ((session.tariffExpiresAtMs - now) / 86_400_000L).toInt() + 1 else 0
+
+    val status = when (session.tariff) {
+        "paid" -> if (ru) "Подписка активна: $days дн." else "Obuna faol: $days kun"
+        "trial" -> if (ru) "Пробный период: $days дн." else "Sinov muddati: $days kun"
+        "expired" -> if (ru) "Срок истёк" else "Muddat tugagan"
+        "blocked" -> if (ru) "Устройство заблокировано" else "Qurilma bloklangan"
+        else -> if (ru) "Подключение..." else "Ulanmoqda..."
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(CardDark)
+            .border(1.dp, Color(0xFF1E3A5F), RoundedCornerShape(14.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(status, color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        if (session.deviceCode.isNotEmpty()) {
+            Text(
+                (if (ru) "Код устройства: " else "Qurilma kodi: ") + session.deviceCode,
+                color = AccentBlue, fontSize = 13.sp, fontWeight = FontWeight.Bold
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(
+                modifier = Modifier
+                    .weight(1f).height(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF16304F))
+                    .clickable {
+                        try {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("code", session.deviceCode))
+                            android.widget.Toast.makeText(
+                                context, if (ru) "Код скопирован" else "Kod nusxalandi",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        } catch (_: Exception) { }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(if (ru) "Копировать код" else "Kodni nusxalash", color = TextWhite, fontSize = 12.sp)
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f).height(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(AccentBlue)
+                    .clickable {
+                        try {
+                            context.startActivity(
+                                android.content.Intent(
+                                    android.content.Intent.ACTION_VIEW,
+                                    android.net.Uri.parse(MirovoyConfig.BOT_URL)
+                                )
+                            )
+                        } catch (_: Exception) { }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(if (ru) "Получить подписку" else "Obuna olish", color = TextWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
     }
 }
 
