@@ -873,7 +873,7 @@ fun DetailMovieModal(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Смотрите на OK TV",
+                            text = "Смотрите на Mirovoy TV",
                             color = Color.White,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
@@ -943,14 +943,16 @@ fun DetailMovieModal(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    Text(
-                        text = desc ?: "Описание фильма или передачи...",
-                        color = Color(0xFFCBD5E1),
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                        maxLines = 6,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (!desc.isNullOrBlank()) {
+                        Text(
+                            text = desc,
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            maxLines = 6,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
@@ -1019,7 +1021,7 @@ fun VodGenreModalDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "🎭 ВЫБОР ЖАНРА",
+                    text = "🎭 ВЫБОР КАТЕГОРИИ",
                     color = Color(0xFF38BDF8),
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
@@ -1059,7 +1061,7 @@ fun VodGenreModalDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = genre,
+                                text = cleanVodGroup(genre),
                                 color = if (isSel || isItemFocused) Color.White else Color(0xFFCBD5E1),
                                 fontSize = 13.sp,
                                 fontWeight = if (isSel || isItemFocused) FontWeight.Bold else FontWeight.Normal

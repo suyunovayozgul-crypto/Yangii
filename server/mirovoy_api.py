@@ -300,6 +300,7 @@ def _session_payload(row, access, exp, now):
         "access_expires_at": exp,
         "server_time": now,
         "device_code": row["code"],
+        "kp_key": setting("kp_key", "MIROVOY_KP_KEY", ""),
         "tariff": tariff,
         "tariff_expires_at": _until(row, tariff),
         "urls": {

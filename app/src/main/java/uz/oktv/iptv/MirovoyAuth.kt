@@ -50,6 +50,10 @@ object MirovoyAuth {
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    /** Kinopoisk API kaliti — serverdan keladi (ilova ichida saqlanmaydi). */
+    fun kpKey(context: Context): String =
+        prefs(context).getString("kp_key", "") ?: ""
+
     fun deviceCode(context: Context): String =
         prefs(context).getString("device_code", "") ?: ""
 
@@ -169,6 +173,7 @@ object MirovoyAuth {
             .putString("url_live", urls.optString("live", ""))
             .putString("url_vod", urls.optString("vod", ""))
             .putString("url_epg", urls.optString("epg", ""))
+            .putString("kp_key", j.optString("kp_key", ""))
             .putLong("last_ok_ms", System.currentTimeMillis())
             .apply()
         return cached(context)!!

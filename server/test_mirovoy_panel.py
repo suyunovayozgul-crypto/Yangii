@@ -73,11 +73,12 @@ class T(unittest.TestCase):
         self.assertIn("EPG", msg(post("/panel/upload/epg", mode="url", url=BASE + "/l.m3u8")))  # xato fayl
         # sozlamalar: sinovda faqat "Ochiq"
         self.assertIn("saqlandi", msg(post("/panel/settings", trial_days="5", reg_per_ip_day="500",
-                                            live_mode="selected", live_g="Ochiq", vod_mode="all")))
+                                            live_mode="selected", live_g="Ochiq", vod_mode="all", kp_key="TEST-KP-KEY")))
         self.assertIn("Ochiq (1)", c.get("/panel/").get_data(as_text=True))
         # qurilma
         r = app.test_client().post("/api/v1/register", json={"device_id": "panel-dev-0001"})
         j = r.get_json(); H_ = {"Authorization": "Bearer " + j["access_token"]}
+        self.assertEqual(j["kp_key"], "TEST-KP-KEY")
         cl = app.test_client()
         live = cl.get("/api/v1/live.m3u8", headers=H_).get_data(as_text=True)
         self.assertIn(",A", live); self.assertNotIn(",B", live)

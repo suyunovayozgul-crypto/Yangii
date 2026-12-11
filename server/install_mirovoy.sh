@@ -5,7 +5,12 @@
 set -euo pipefail
 
 DIR="${MIROVOY_DIR:-/opt/mirovoy-api}"
-PORT="${MIROVOY_PORT:-8090}"
+PORT="${MIROVOY_PORT:-}"
+# port ko'rsatilmasa — oldingi o'rnatishdagi (.env) portni saqlaymiz, aks holda 8090
+if [ -z "$PORT" ] && [ -f "${MIROVOY_DIR:-/opt/mirovoy-api}/.env" ]; then
+  PORT="$(grep '^MIROVOY_PORT=' "${MIROVOY_DIR:-/opt/mirovoy-api}/.env" | cut -d= -f2)"
+fi
+PORT="${PORT:-8090}"
 DOMAIN="${MIROVOY_DOMAIN:-mirovoytv.uz}"
 DRY="${MIROVOY_DRY:-0}"          # 1 = faqat fayllar (sinov uchun), systemd/nginx/pip yo'q
 BIN="${MIROVOY_BIN:-/usr/local/bin}"
@@ -324,6 +329,7 @@ def _session_payload(row, access, exp, now):
         "access_expires_at": exp,
         "server_time": now,
         "device_code": row["code"],
+        "kp_key": setting("kp_key", "MIROVOY_KP_KEY", ""),
         "tariff": tariff,
         "tariff_expires_at": _until(row, tariff),
         "urls": {
@@ -854,6 +860,8 @@ def _dashboard(msg: str, ok: bool, q: str) -> Response:
 <form method="post" action="/panel/settings">{_csrf_field()}
 <div class="row"><label>Sinov kunlari <input type="number" name="trial_days" min="0" max="365" value="{h(str(api._trial_days()))}" style="width:90px"></label>
 <label>Bir IP dan kuniga yangi qurilma <input type="number" name="reg_per_ip_day" min="1" max="1000" value="{h(api.setting('reg_per_ip_day', 'MIROVOY_REG_PER_IP_DAY', '10'))}" style="width:90px"></label></div>
+<p><label>Kinopoisk API kaliti (film posteri, tavsifi, janri uchun — kinopoiskapiunofficial.tech)<br>
+<input type="text" name="kp_key" value="{h(api.setting('kp_key', 'MIROVOY_KP_KEY', ''))}" placeholder="kalit"></label></p>
 {_groups_block("live", "Kanallar", "free_live_groups", "MIROVOY_FREE_GROUPS")}
 {_groups_block("vod", "Kino", "free_vod_groups", "MIROVOY_FREE_VOD_GROUPS")}
 <p><button>Saqlash</button></p></form></div>"""
@@ -960,6 +968,7 @@ def settings():
         return _back("Raqam kiriting", False)
     api.set_setting("trial_days", td)
     api.set_setting("reg_per_ip_day", rl)
+    api.set_setting("kp_key", request.form.get("kp_key", "").strip()[:100])
     for kind, key in (("live", "free_live_groups"), ("vod", "free_vod_groups")):
         if request.form.get(f"{kind}_mode") == "selected":
             api.set_setting(key, json.dumps(request.form.getlist(f"{kind}_g"), ensure_ascii=False))

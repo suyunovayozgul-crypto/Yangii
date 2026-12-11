@@ -9,6 +9,13 @@ data class VodPlaylistResult(
 
 private const val VOD_ID_BASE = 100000
 
+/** "Mirovoy TV: Hind kino" -> "Hind kino" (ko'rsatish uchun; filtr asl nom bilan ishlaydi). */
+fun cleanVodGroup(group: String?): String {
+    val g = group?.trim().orEmpty()
+    val cleaned = g.replace(Regex("^\\s*Mirovoy\\s*TV\\s*[:\\-–]?\\s*", RegexOption.IGNORE_CASE), "").trim()
+    return cleaned.ifBlank { g }
+}
+
 private fun toVodResult(r: PersonalPlaylistLoadResult): VodPlaylistResult {
     val hidden = setOf("Все", "❤️ Избранное")
     return VodPlaylistResult(

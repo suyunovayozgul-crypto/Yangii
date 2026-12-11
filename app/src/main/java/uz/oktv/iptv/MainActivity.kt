@@ -453,7 +453,7 @@ fun StalkerNativeApp(
     val prefs: SharedPreferences = remember { context.getSharedPreferences("oktv_prefs", Context.MODE_PRIVATE) }
     val coroutineScope = rememberCoroutineScope()
 
-    fun getKinopoiskKey(): String = "d02ffd4f-0440-4426-9e07-9ee33c306f6d"
+    fun getKinopoiskKey(): String = MirovoyAuth.kpKey(context)
 
     var contentMode by remember { mutableStateOf(AppContentMode.TV) }
 
@@ -487,7 +487,8 @@ fun StalkerNativeApp(
     var vodFocusZone by remember { mutableStateOf(VodFocusZone.GRID) }
     var showVodGenreModal by remember { mutableStateOf(false) }
 
-    val availableYears = remember { listOf("Все", "2026", "2025", "2024", "2023", "2022", "2021", "2020", "2019", "2015", "2010") }
+    // Yillar o'rniga playlistdagi kategoriyalar (chiplar)
+    val availableYears = remember(vodCategories) { vodCategories.filter { it != "❤️ Избранное" } }
     val availableGenres = remember(vodCategories) { listOf("Все жанры") + vodCategories.filter { it != "Все" } }
     var genreSelectedIndex by remember { mutableIntStateOf(0) }
     val genreListState = rememberLazyListState()
@@ -1513,7 +1514,7 @@ fun StalkerNativeApp(
                                         VodFocusZone.YEARS -> {
                                             if (vodYearIndex > 0) {
                                                 vodYearIndex--
-                                                selectedVodYear = availableYears[vodYearIndex]
+                                                selectedVodGenre = availableYears[vodYearIndex]
                                             } else {
                                                 showSideMenu = true
                                             }
@@ -1607,7 +1608,7 @@ fun StalkerNativeApp(
                                         VodFocusZone.YEARS -> {
                                             if (vodYearIndex < availableYears.size - 1) {
                                                 vodYearIndex++
-                                                selectedVodYear = availableYears[vodYearIndex]
+                                                selectedVodGenre = availableYears[vodYearIndex]
                                             }
                                         }
 
@@ -2772,7 +2773,7 @@ fun StalkerNativeApp(
                                         .padding(horizontal = 12.dp, vertical = 8.dp)
                                 ) {
                                     Text(
-                                        text = "🎭 Жанр: $selectedVodGenre ▾",
+                                        text = "🎭 Категория: ${cleanVodGroup(selectedVodGenre)} ▾",
                                         color = Color.White,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold
@@ -2797,7 +2798,7 @@ fun StalkerNativeApp(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 itemsIndexed(availableYears) { idx, yr ->
-                                    val isSel = selectedVodYear == yr
+                                    val isSel = selectedVodGenre.equals(yr, ignoreCase = true) || (yr == "Все" && selectedVodGenre.equals("Все жанры", ignoreCase = true))
                                     val isFocused = vodFocusZone == VodFocusZone.YEARS && vodYearIndex == idx
                                     Box(
                                         modifier = Modifier
@@ -2810,11 +2811,11 @@ fun StalkerNativeApp(
                                             )
                                             .clickable {
                                                 vodYearIndex = idx
-                                                selectedVodYear = yr
+                                                selectedVodGenre = yr
                                             }
                                             .padding(horizontal = 10.dp, vertical = 5.dp)
                                     ) {
-                                        Text(text = yr, color = if (isSel) Color.Black else if (isFocused) Color.White else Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        Text(text = cleanVodGroup(yr), color = if (isSel) Color.Black else if (isFocused) Color.White else Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -3054,7 +3055,7 @@ fun StalkerNativeApp(
                                         color = if (isFocused || isPlayingHere) Color.White else Color(0xFFCBD5E1),
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(bottom = 6.dp)
                                     )
@@ -3067,6 +3068,8 @@ fun StalkerNativeApp(
                                             .background(Color(0xFF030712)),
                                         contentAlignment = Alignment.BottomCenter
                                     ) {
+                                        // Zaxira yozuv doim orqada turadi: rasm yuklansa ustini yopadi, yuklanmasa ko'rinib turadi
+                                        Text(text = "Mirovoy TV\nMOVIE", color = Color(0xFF38BDF8), fontSize = 11.sp, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.align(Alignment.Center))
                                         if (movie.logo.isNotEmpty()) {
                                             AsyncImage(
                                                 model = movie.logo,
@@ -3114,7 +3117,7 @@ fun StalkerNativeApp(
                                     Spacer(modifier = Modifier.height(6.dp))
 
                                     Text(
-                                        text = movie.group.uppercase(Locale.getDefault()),
+                                        text = cleanVodGroup(movie.group).uppercase(Locale.getDefault()),
                                         color = Color(0xFF38BDF8),
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
@@ -3592,10 +3595,10 @@ fun StalkerNativeApp(
             DetailMovieModal(
                 title = titleToShow ?: "Информация о фильме",
                 posterUrl = if (!kpData.posterUrl.isNullOrEmpty()) kpData.posterUrl else fallbackLogo,
-                year = kpData.year ?: "2026",
-                genres = kpData.genres ?: currentChannel?.group ?: "Кино",
+                year = kpData.year ?: "",
+                genres = kpData.genres ?: cleanVodGroup(currentChannel?.group).ifBlank { "Кино" },
                 rating = kpData.rating,
-                desc = kpData.description ?: currentProgram?.desc ?: "Описание фильма или передачи...",
+                desc = kpData.description ?: currentProgram?.desc ?: "",
                 showPlayButton = showPlayButtonInModal,
                 onWatchClick = {
                     activeStreamUrl = filteredChannels.getOrNull(selectedChannelIndex)?.url ?: currentChannel?.url
