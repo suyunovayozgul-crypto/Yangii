@@ -137,6 +137,10 @@ def _atomic_write(path: str, data: bytes):
 
 
 def _ingest_m3u(kind: str, data: bytes) -> str:
+    return _ingest_m3u_to(api.master_path(kind), data)
+
+
+def _ingest_m3u_to(path: str, data: bytes) -> str:
     if not data:
         raise ValueError("Fayl bo'sh")
     if len(data) > MAX_M3U:
@@ -145,7 +149,6 @@ def _ingest_m3u(kind: str, data: bytes) -> str:
     streams = sum(1 for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#"))
     if streams == 0 or "#EXTINF" not in text.upper():
         raise ValueError("Bu M3U playlist emas (#EXTINF va oqim manzillari topilmadi)")
-    path = api.master_path(kind)
     _atomic_write(path, text.encode("utf-8"))
     api._master_cache.pop(path, None)
     return f"{streams} ta yozuv"
@@ -183,8 +186,22 @@ def sync_kind(kind: str) -> str:
     return ingest(kind, fetch_url(src, MAX_EPG if kind == "epg" else MAX_M3U))
 
 
+def ingest_package(pid: int, data: bytes, source: str = "") -> str:
+    info = _ingest_m3u_to(api.package_path(pid), data)
+    with api._conn() as c:
+        c.execute("UPDATE packages SET source_url=?, updated=? WHERE id=?", (source, int(time.time()), pid))
+    return info
+
+
 def sync_all() -> dict:
     out = {}
+    with api._conn() as c:
+        pkgs = c.execute("SELECT id, source_url FROM packages WHERE source_url != ''").fetchall()
+    for r in pkgs:
+        try:
+            out[f"package_{r['id']}"] = {"ok": True, "info": ingest_package(r["id"], fetch_url(r["source_url"], MAX_M3U), r["source_url"])}
+        except Exception as e:
+            out[f"package_{r['id']}"] = {"ok": False, "error": str(e)}
     for kind in KINDS:
         if api.setting(f"{kind}_source"):
             try:
@@ -274,6 +291,42 @@ def _source_card(kind: str) -> str:
 {text_form}</div>"""
 
 
+def _packages_card() -> str:
+    with api._conn() as c:
+        rows = c.execute("SELECT * FROM packages ORDER BY id").fetchall()
+    items = []
+    for r in rows:
+        pid = r["id"]
+        cnt = api._package_count(pid)
+        src = r["source_url"]
+        items.append(f"""<div class="card" style="background:#0d1426">
+<form method="post" action="/panel/package/{pid}/save">{_csrf_field()}
+<div class="row"><input class="grow" type="text" name="title" value="{h(r['title'])}" placeholder="Paket nomi">
+<input type="text" name="price" value="{h(r['price'])}" placeholder="Narxi (masalan 150 000 so'm/oy)" style="max-width:260px"></div>
+<p><textarea name="description" placeholder="Tavsif: bu test, sotib olish uchun admin bilan bog'laning...">{h(r['description'])}</textarea></p>
+<div class="row"><button name="do" value="save">Saqlash</button>
+<button class="r" name="do" value="delete" onclick="return confirm('Paket o\'chirilsinmi?')">O'chirish</button>
+<span class="muted">Test playlist: {cnt} ta yozuv · yangilangan: {_fmt(r['updated'])}</span></div></form>
+{('<div class="muted">Manba: ' + h(src) + '</div>') if src else ''}
+<details><summary>Test playlist (URL / fayl / matn)</summary>
+<form method="post" action="/panel/package/{pid}/upload">{_csrf_field()}<input type="hidden" name="mode" value="url">
+<div class="row"><input class="grow" type="url" name="url" placeholder="https://..." value="{h(src)}"><button>URL dan olish</button></div></form>
+<form method="post" action="/panel/package/{pid}/upload" enctype="multipart/form-data" style="margin-top:8px">{_csrf_field()}<input type="hidden" name="mode" value="file">
+<div class="row"><input class="grow" type="file" name="file" accept=".m3u,.m3u8,.txt"><button>Yuklash</button></div></form>
+<form method="post" action="/panel/package/{pid}/upload" style="margin-top:8px">{_csrf_field()}<input type="hidden" name="mode" value="text">
+<textarea name="text" placeholder="#EXTM3U ..."></textarea><p><button>Matn bilan saqlash</button></p></form></details>
+</div>""")
+    body = "".join(items) or '<div class="muted">Hali paket yo\'q. Pastdan qo\'shing.</div>'
+    return f"""<div class="card"><h2>Pullik paketlar</h2>
+<div class="muted">Ilovada "Pullik paketlar" bo'limida chiqadi: har birining narxi, tavsifi va test playlisti (ko'rish uchun).</div>
+{body}
+<details {"open" if not rows else ""}><summary>+ Yangi paket qo'shish</summary>
+<form method="post" action="/panel/package/new">{_csrf_field()}
+<div class="row"><input class="grow" type="text" name="title" placeholder="Paket nomi" required>
+<input type="text" name="price" placeholder="Narxi" style="max-width:260px"></div>
+<p><textarea name="description" placeholder="Tavsif"></textarea></p><button>Qo'shish</button></form></details></div>"""
+
+
 def _groups_block(kind: str, label: str, setting_key: str, env: str) -> str:
     groups, total = api.list_groups(api.master_path(kind))
     current = api._groups(setting_key, env)
@@ -333,6 +386,17 @@ def _dashboard(msg: str, ok: bool, q: str) -> Response:
 <form method="post" action="/panel/settings">{_csrf_field()}
 <div class="row"><label>Sinov kunlari <input type="number" name="trial_days" min="0" max="365" value="{h(str(api._trial_days()))}" style="width:90px"></label>
 <label>Bir IP dan kuniga yangi qurilma <input type="number" name="reg_per_ip_day" min="1" max="1000" value="{h(api.setting('reg_per_ip_day', 'MIROVOY_REG_PER_IP_DAY', '10'))}" style="width:90px"></label></div>
+<p class="muted" style="margin-bottom:4px"><b>Aloqa</b> — "Sotib olish" tugmasida chiqadi (bo'sh qoldirilsa chiqmaydi)</p>
+<div class="row">
+<input class="grow" type="text" name="contact_telegram" value="{h(api.setting('contact_telegram', default=''))}" placeholder="Telegram: @username yoki havola">
+<input class="grow" type="text" name="contact_whatsapp" value="{h(api.setting('contact_whatsapp', default=''))}" placeholder="WhatsApp raqam: 998901234567">
+</div><div class="row" style="margin-top:6px">
+<input class="grow" type="text" name="contact_instagram" value="{h(api.setting('contact_instagram', default=''))}" placeholder="Instagram: @username">
+<input class="grow" type="text" name="contact_youtube" value="{h(api.setting('contact_youtube', default=''))}" placeholder="YouTube: @kanal yoki havola">
+</div><div class="row" style="margin-top:6px">
+<input class="grow" type="text" name="contact_phone" value="{h(api.setting('contact_phone', default=''))}" placeholder="Telefon: +998901234567">
+<input class="grow" type="text" name="contact_site" value="{h(api.setting('contact_site', default=''))}" placeholder="Sayt: mirovoytv.uz">
+</div>
 <p><label>Kinopoisk API kaliti (film posteri, tavsifi, janri uchun — kinopoiskapiunofficial.tech)<br>
 <input type="text" name="kp_key" value="{h(api.setting('kp_key', 'MIROVOY_KP_KEY', ''))}" placeholder="kalit"></label></p>
 {_groups_block("live", "Kanallar", "free_live_groups", "MIROVOY_FREE_GROUPS")}
@@ -341,7 +405,7 @@ def _dashboard(msg: str, ok: bool, q: str) -> Response:
     body = f"""<div class="row"><h1 class="grow">Mirovoy TV — admin</h1>
 <form method="post" action="/panel/logout">{_csrf_field()}<button class="g s">Chiqish</button></form></div>
 {note}<div class="chips">{chips}</div>
-{_source_card("live")}{_source_card("vod")}{_source_card("epg")}{settings}
+{_source_card("live")}{_source_card("vod")}{_source_card("epg")}{_packages_card()}{settings}
 <div class="card"><h2>Qurilmalar</h2>
 <form method="get" action="/panel/" class="row" style="margin-bottom:8px"><input class="grow" type="text" name="q" placeholder="Kod bo'yicha qidirish" value="{h(q)}"><button class="g s">Qidirish</button></form>
 {_devices_block(q)}</div>"""
@@ -431,6 +495,69 @@ def sync(kind):
         return _back(f"{KINDS[kind]}: {e}", False)
 
 
+@bp.post("/panel/package/new")
+@_guard
+def package_new():
+    title = request.form.get("title", "").strip()[:120]
+    if not title:
+        return _back("Paket nomini kiriting", False)
+    with api._conn() as c:
+        c.execute("INSERT INTO packages(title, price, description) VALUES (?,?,?)",
+                  (title, request.form.get("price", "").strip()[:80],
+                   request.form.get("description", "").strip()[:2000]))
+    return _back(f"Paket qo'shildi: {title}")
+
+
+@bp.post("/panel/package/<int:pid>/save")
+@_guard
+def package_save(pid):
+    with api._conn() as c:
+        row = c.execute("SELECT id FROM packages WHERE id=?", (pid,)).fetchone()
+        if not row:
+            return _back("Paket topilmadi", False)
+        if request.form.get("do") == "delete":
+            c.execute("DELETE FROM packages WHERE id=?", (pid,))
+            try:
+                os.remove(api.package_path(pid))
+            except OSError:
+                pass
+            return _back("Paket o'chirildi")
+        title = request.form.get("title", "").strip()[:120]
+        if not title:
+            return _back("Paket nomi bo'sh bo'lmasin", False)
+        c.execute("UPDATE packages SET title=?, price=?, description=? WHERE id=?",
+                  (title, request.form.get("price", "").strip()[:80],
+                   request.form.get("description", "").strip()[:2000], pid))
+    return _back("Paket saqlandi")
+
+
+@bp.post("/panel/package/<int:pid>/upload")
+@_guard
+def package_upload(pid):
+    with api._conn() as c:
+        if not c.execute("SELECT id FROM packages WHERE id=?", (pid,)).fetchone():
+            return _back("Paket topilmadi", False)
+    mode = request.form.get("mode", "")
+    try:
+        src = ""
+        if mode == "file":
+            f = request.files.get("file")
+            data = f.read(MAX_M3U + 1) if f else b""
+        elif mode == "text":
+            data = request.form.get("text", "").encode("utf-8")
+        elif mode == "url":
+            src = request.form.get("url", "").strip()
+            data = fetch_url(src, MAX_M3U)
+        else:
+            return _back("Usul tanlanmadi", False)
+        info = ingest_package(pid, data, src)
+        return _back(f"Paket playlisti saqlandi ({info})")
+    except ValueError as e:
+        return _back(f"Paket: {e}", False)
+    except Exception as e:
+        return _back(f"Paket: xato — {e}", False)
+
+
 @bp.post("/panel/settings")
 @_guard
 def settings():
@@ -442,6 +569,8 @@ def settings():
     api.set_setting("trial_days", td)
     api.set_setting("reg_per_ip_day", rl)
     api.set_setting("kp_key", request.form.get("kp_key", "").strip()[:100])
+    for k in ("telegram", "whatsapp", "instagram", "youtube", "phone", "site"):
+        api.set_setting("contact_" + k, request.form.get("contact_" + k, "").strip()[:200])
     for kind, key in (("live", "free_live_groups"), ("vod", "free_vod_groups")):
         if request.form.get(f"{kind}_mode") == "selected":
             api.set_setting(key, json.dumps(request.form.getlist(f"{kind}_g"), ensure_ascii=False))

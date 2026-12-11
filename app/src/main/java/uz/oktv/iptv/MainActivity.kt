@@ -180,6 +180,11 @@ fun MainAppController() {
     // Kino soni (bosh sahifada ko'rsatiladi); keshdan o'qiladi, fonda yangilanadi
     var vodCount by remember { mutableStateOf(PlaylistCache.cachedCount(context, PlaylistCache.KEY_VOD)) }
 
+    // Pullik paketlar bo'limi va paketning test playlisti
+    var showPackages by remember { mutableStateOf(false) }
+    var previewChannels by remember { mutableStateOf<List<M3UChannel>?>(null) }
+    var previewCategories by remember { mutableStateOf(listOf("Все", "❤️ Избранное")) }
+
     // Qayta ishga tushirish kaliti (Mirovoy ni qayta tanlaganda oshiriladi)
     var reloadKey by remember { mutableStateOf(0) }
 
@@ -350,11 +355,35 @@ fun MainAppController() {
             }
         )
 
+    } else if (previewChannels != null) {
+
+        // Paketning test playlisti (faqat ko'rish uchun)
+        StalkerNativeApp(
+            userToken = "",
+            initialChannels = previewChannels.orEmpty(),
+            initialCategories = previewCategories,
+            initialEpgMap = emptyMap(),
+            initialDestination = HomeDestination.TV,
+            onBackToHome = { previewChannels = null; showPackages = true },
+            onLogout = { previewChannels = null; showPackages = true }
+        )
+
+    } else if (showPackages) {
+
+        PackagesScreen(
+            onBack = { showPackages = false },
+            onOpenPlaylist = { _, result ->
+                previewCategories = result.categories
+                previewChannels = result.channels
+            }
+        )
+
     } else if (showHome) {
 
         HomeScreen(
             channels = loadedChannels,
             vodCount = vodCount,
+            onPackages = { showPackages = true },
             epgMap = loadedEpg,
             onLiveTv = { homeDestination = HomeDestination.TV; showHome = false },
             onMovies = { homeDestination = HomeDestination.VOD; showHome = false },
@@ -725,7 +754,7 @@ fun StalkerNativeApp(
     var playingArchiveProgram by remember(currentChannel) { mutableStateOf<EpgProgram?>(null) }
     val isArchivePlaying = playingArchiveProgram != null
 
-    androidx.activity.compose.BackHandler {
+    val handleBack: () -> Unit = {
         when {
             showVodGenreModal -> { showVodGenreModal = false }
             showChannelInfoModal -> { showChannelInfoModal = false }
@@ -763,6 +792,8 @@ fun StalkerNativeApp(
             }
         }
     }
+
+    androidx.activity.compose.BackHandler { handleBack() }
 
     LaunchedEffect(playingArchiveProgram) {
         archiveSeekOffsetMs = 0L
@@ -1896,42 +1927,8 @@ fun StalkerNativeApp(
                                 return@onKeyEvent true
                             }
 
-                            when {
-                                showVodGenreModal -> { showVodGenreModal = false; true }
-                                showDetailMovieModal -> { showDetailMovieModal = false; true }
-                                showArchiveDetailModal -> { showArchiveDetailModal = false; true }
-                                showChannelActionDialog != null -> { showChannelActionDialog = null; true }
-                                showSearchDialog -> { showSearchDialog = false; searchQuery = ""; true }
-                                showSupportDialog -> { showSupportDialog = false; true }
-                                showSpeedTestDialog -> { showSpeedTestDialog = false; true }
-                                showTokenResetDialog -> { showTokenResetDialog = false; true }
-                                showLanguageDialog -> { showLanguageDialog = false; true }
-                                showPlaybackSettingsDialog -> { showPlaybackSettingsDialog = false; true }
-                                showEpgUpdateDialog -> { showEpgUpdateDialog = false; true }
-                                showEpgScheduleDialog -> { showEpgScheduleDialog = false; true }
-                                showCategoryDialog -> { showCategoryDialog = false; true }
-                                showSideMenu -> { showSideMenu = false; true }
-                                isFullScreen -> {
-                                    isFullScreen = false
-                                    showInfoBar = false
-                                    true
-                                }
-                                contentMode == AppContentMode.VOD -> {
-                                    if (vodFocusZone != VodFocusZone.GRID) {
-                                        vodFocusZone = VodFocusZone.GRID
-                                    } else {
-                                        contentMode = AppContentMode.TV
-                                        selectedCategoryIndex = 0
-                                        selectedChannelIndex = 0
-                                        focusedChannelIndex = 0
-                                    }
-                                    true
-                                }
-                                else -> {
-                                    showExitConfirmDialog = true
-                                    true
-                                }
-                            }
+                            handleBack()
+                            true
                         }
                         else -> false
                     }
@@ -2346,7 +2343,7 @@ fun StalkerNativeApp(
                                         )
                                     } else {
                                         Text(
-                                            text = kpData.genres ?: currentChannel?.group ?: "Медиатека",
+                                            text = kpData.genres ?: cleanVodGroup(currentChannel?.group).ifBlank { "Медиатека" },
                                             color = Color(0xFF94A3B8),
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold,

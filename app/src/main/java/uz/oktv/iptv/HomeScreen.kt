@@ -47,6 +47,7 @@ private val LiveRed      = Color(0xFFE53935)
 fun HomeScreen(
     channels: List<M3UChannel> = emptyList(),
     vodCount: Int = 0,
+    onPackages: () -> Unit = {},
     epgMap: Map<String, List<EpgProgram>> = emptyMap(),
     lang: AppLang = AppLang.RU,
     onLiveTv: () -> Unit,
@@ -223,6 +224,9 @@ fun HomeScreen(
                 SmallCard(Icons.Filled.SwapHoriz, if (lang == AppLang.RU) "Плейлисты" else "Ro'yxatlar", Modifier.weight(1f).height(84.dp), onPlaylist)
             }
 
+            Spacer(Modifier.height(12.dp))
+            PackagesCard(onClick = onPackages, lang = lang)
+
             // ── TARIF / KOD / OBUNA ───────────────────────────────────
             val accessSession = remember(channels.size, vodCount) { MirovoyAuth.cached(context) }
             if (accessSession != null) {
@@ -344,6 +348,44 @@ private fun BigCard(
                 Text(subtitle, color = TextGray, fontSize = 12.sp)
             }
         }
+    }
+}
+
+@Composable
+private fun PackagesCard(onClick: () -> Unit, lang: AppLang) {
+    val gold = Color(0xFFF59E0B)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+                androidx.compose.ui.graphics.Brush.linearGradient(
+                    listOf(gold.copy(alpha = 0.22f), CardDark, CardDark)
+                )
+            )
+            .border(1.5.dp, gold.copy(alpha = 0.85f), RoundedCornerShape(16.dp))
+            .clickable { onClick() }
+            .padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier.size(46.dp).clip(RoundedCornerShape(12.dp)).background(gold),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Filled.ShoppingCart, null, tint = Color.Black, modifier = Modifier.size(24.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                if (lang == AppLang.RU) "Платные пакеты" else "Pullik paketlar",
+                color = TextWhite, fontSize = 16.sp, fontWeight = FontWeight.Black
+            )
+            Text(
+                if (lang == AppLang.RU) "Премиум плейлисты · цены · тест" else "Premium playlistlar · narxlar · test",
+                color = TextGray, fontSize = 12.sp
+            )
+        }
+        Text("›", color = gold, fontSize = 26.sp, fontWeight = FontWeight.Bold)
     }
 }
 

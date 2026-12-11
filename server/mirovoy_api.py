@@ -110,6 +110,43 @@ def epg_path() -> str:
     return os.path.join(data_dir(), "epg.xml.gz")
 
 
+def package_path(pid: int) -> str:
+    return os.path.join(data_dir(), "packages", f"pkg_{int(pid)}.m3u8")
+
+
+def contact_urls() -> dict:
+    """Panelda kiritilgan aloqa ma'lumotlari -> tayyor havolalar (bo'shlari tushirib qoldiriladi)."""
+    def get(k):
+        return (setting("contact_" + k, default="") or "").strip()
+
+    def http(v):
+        return v if v.lower().startswith(("http://", "https://")) else None
+
+    out = {}
+    v = get("telegram")
+    if v:
+        out["telegram"] = http(v) or "https://t.me/" + v.replace("t.me/", "").lstrip("@/")
+    v = get("whatsapp")
+    if v:
+        digits = "".join(ch for ch in v if ch.isdigit())
+        out["whatsapp"] = http(v) or (f"https://wa.me/{digits}" if digits else "")
+    v = get("instagram")
+    if v:
+        out["instagram"] = http(v) or "https://instagram.com/" + v.replace("instagram.com/", "").lstrip("@/")
+    v = get("youtube")
+    if v:
+        out["youtube"] = http(v) or "https://youtube.com/@" + v.lstrip("@/")
+    v = get("phone")
+    if v:
+        digits = "".join(ch for ch in v if ch.isdigit())
+        if digits:
+            out["phone"] = "tel:+" + digits
+    v = get("site")
+    if v:
+        out["site"] = http(v) or "https://" + v.lstrip("/")
+    return {k: u for k, u in out.items() if u}
+
+
 # --------------------------------------------------------------------- db
 def _conn():
     c = sqlite3.connect(_db_path(), timeout=10)
@@ -136,6 +173,14 @@ def init_db():
                 app_version TEXT DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS packages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                price TEXT NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '',
+                source_url TEXT NOT NULL DEFAULT '',
+                updated INTEGER NOT NULL DEFAULT 0
+            );
             CREATE TABLE IF NOT EXISTS login_fail (ip TEXT NOT NULL, ts INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS reg_log (ip TEXT NOT NULL, ts INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS idx_reg_log ON reg_log(ip, ts);
@@ -436,6 +481,52 @@ def live():
 @bp.get("/api/v1/vod.m3u8")
 def vod():
     return _serve("vod")
+
+
+# --------------------------------------------------------- pullik paketlar
+def _package_count(pid: int) -> int:
+    path = package_path(pid)
+    if not os.path.exists(path):
+        return 0
+    try:
+        return len(_load_master(path)[1])
+    except OSError:
+        return 0
+
+
+@bp.get("/api/v1/packages")
+def packages_list():
+    """Pullik paketlar ro'yxati + aloqa havolalari. Muddati tugagan qurilma ham ko'ra oladi (bloklanmagan bo'lsa)."""
+    row, _tok = _device_from_bearer()
+    if row is None:
+        return jsonify(error="unauthorized"), 401
+    if tariff_of(row) == "blocked":
+        return jsonify(error="blocked", device_code=row["code"]), 403
+    with _conn() as c:
+        rows = c.execute("SELECT * FROM packages ORDER BY id").fetchall()
+    items = [{"id": r["id"], "title": r["title"], "price": r["price"],
+              "description": r["description"], "count": _package_count(r["id"])}
+             for r in rows]
+    return jsonify(packages=items, contacts=contact_urls())
+
+
+@bp.get("/api/v1/packages/<int:pid>.m3u8")
+def package_playlist(pid):
+    """Paketning test playlisti (ko'rish uchun)."""
+    row, tok = _device_from_bearer()
+    if row is None:
+        return jsonify(error="unauthorized"), 401
+    if tariff_of(row) == "blocked":
+        return jsonify(error="blocked", device_code=row["code"]), 403
+    path = package_path(pid)
+    if not os.path.exists(path):
+        return jsonify(error="not_found"), 404
+    body = build_playlist(path, None, tok)
+    etag = '"' + hashlib.sha1(body.encode("utf-8")).hexdigest() + '"'
+    if request.headers.get("If-None-Match") == etag:
+        return Response(status=304, headers={"ETag": etag})
+    return Response(body, mimetype="application/x-mpegurl",
+                    headers={"ETag": etag, "Cache-Control": "private, max-age=0, must-revalidate"})
 
 
 # ----------------------------------------------------------------- admin

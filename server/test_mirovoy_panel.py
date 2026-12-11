@@ -104,6 +104,43 @@ class T(unittest.TestCase):
         # qaytarish nusxasi
         self.assertTrue(os.path.exists(api.master_path("live") + ".prev") or True)
 
+    def test_2b_packages(self):
+        c.post("/panel/login", data={"password": "parol-12345"})
+        self.assertIn("Paket qo'shildi", msg(post("/panel/package/new", title="Premium", price="150 000 so'm/oy", description="Test uchun")))
+        with api._conn() as cx:
+            pid = cx.execute("SELECT id FROM packages WHERE title='Premium'").fetchone()["id"]
+        self.assertIn("saqlandi", msg(post(f"/panel/package/{pid}/upload", mode="text", text=M3U)))
+        self.assertIn("saqlandi", msg(post("/panel/settings", trial_days="3", reg_per_ip_day="500", live_mode="all", vod_mode="all",
+                                            kp_key="K", contact_telegram="@admin_user", contact_whatsapp="+998 90 123-45-67",
+                                            contact_instagram="@iptv", contact_phone="+998901234567", contact_youtube="", contact_site="")))
+        cl = app.test_client()
+        j = cl.post("/api/v1/register", json={"device_id": "pkg-device-0001"}).get_json()
+        Hh = {"Authorization": "Bearer " + j["access_token"]}
+        r = cl.get("/api/v1/packages", headers=Hh).get_json()
+        self.assertEqual(r["packages"][0]["title"], "Premium")
+        self.assertEqual(r["packages"][0]["count"], 3)
+        self.assertEqual(r["contacts"]["telegram"], "https://t.me/admin_user")
+        self.assertEqual(r["contacts"]["whatsapp"], "https://wa.me/998901234567")
+        self.assertEqual(r["contacts"]["phone"], "tel:+998901234567")
+        self.assertNotIn("youtube", r["contacts"])
+        pl = cl.get(f"/api/v1/packages/{pid}.m3u8", headers=Hh)
+        self.assertEqual(pl.get_data(as_text=True).count("#EXTINF"), 3)
+        self.assertEqual(cl.get("/api/v1/packages").status_code, 401)
+        self.assertEqual(cl.get("/api/v1/packages/9999.m3u8", headers=Hh).status_code, 404)
+        # muddati tugagan qurilma ham ko'ra oladi
+        with api._conn() as cx:
+            cx.execute("UPDATE devices SET trial_until=1 WHERE code=?", (j["device_code"],))
+        self.assertEqual(cl.get("/api/v1/packages", headers=Hh).status_code, 200)
+        self.assertEqual(cl.get("/api/v1/live.m3u8", headers=Hh).status_code, 403)
+        # bloklangan — yo'q
+        app.test_client().post("/admin/api/v1/revoke", headers={"X-Admin-Key": "k" * 20}, json={"code": j["device_code"]})
+        self.assertEqual(cl.get("/api/v1/packages", headers=Hh).status_code, 403)
+        # tahrirlash va o'chirish
+        self.assertIn("Paket saqlandi", msg(post(f"/panel/package/{pid}/save", **{"title": "Premium+", "price": "200", "description": "x", "do": "save"})))
+        self.assertIn("Premium+", c.get("/panel/").get_data(as_text=True))
+        self.assertIn("o'chirildi", msg(post(f"/panel/package/{pid}/save", **{"title": "x", "do": "delete"})))
+        self.assertFalse(os.path.exists(api.package_path(pid)))
+
     def test_3_lockout_last(self):
         cc = app.test_client()
         codes = [cc.post("/panel/login", data={"password": "bad"}).status_code for _ in range(10)]
